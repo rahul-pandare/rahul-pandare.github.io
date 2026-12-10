@@ -25,8 +25,8 @@ author:
   avatar           : "rahul2.png"
   name             : "Rahul Pandare"
   pronouns         : "He/Him"  
-  bio              : "Ph.D., Noneq. Stat. Phys."
-  location         : "New York, USA"
+  bio              : "Ph.D., ChemE"
+  location         : "Houston, TX"
   employer         : "City College of New York, NY"
   url              : "https://rahul-pandare.github.io"
   email            : "pandare.rahul@gmail.com"
@@ -183,7 +183,9 @@ exclude:
   - Rakefile
   - README
   - tmp
+  - scripts
   - vendor
+  - _research_data
 keep_files:
   - .git
   - .svn

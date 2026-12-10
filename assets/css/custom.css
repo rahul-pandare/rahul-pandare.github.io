@@ -1,3 +1,15 @@
 body {
     font-size: 17px;
 }
+/* CV page (_pages/cv.md): title on the left, dates on the right */
+.cv-entry { display: flex; justify-content: space-between; gap: 0 1em; flex-wrap: wrap; margin-top: 1em; }
+.cv-entry + .cv-entry { margin-top: .3em; }
+.cv-entry > span:last-child { white-space: nowrap; opacity: .8; }
+.cv-sub { font-style: italic; opacity: .85; margin-bottom: .5em; }
+.cv-download { margin: 0 0 1.5em; }
+.cv-download a { display: inline-block; padding: .45em .9em; border: 1px solid var(--global-link-color); border-radius: 4px; text-decoration: none; font-weight: bold; }
+.cv-download a:hover { background: var(--global-link-color); color: var(--global-bg-color); }
+.cv-skills { display: grid; grid-template-columns: max-content 1fr; gap: .4em 1.5em; margin-top: 1em; }
+.cv-skills dt { font-weight: bold; margin: 0; }
+.cv-skills dd { margin: 0; }
+@media (max-width: 600px) { .cv-skills { grid-template-columns: 1fr; gap: .1em; } .cv-skills dd { margin-bottom: .6em; } }

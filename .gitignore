@@ -11,3 +11,12 @@ Gemfile.lock
 # Ingore files created by npm
 node_modules
 package-lock.json
+# Local Jekyll gems (bundle install --path vendor/bundle)
+vendor/
+.bundle/
+
+# Publisher's PDF of the J. Rheol. paper: link the DOI instead of hosting it
+_research_data/*.pdf
+
+# macOS folder metadata
+.DS_Store

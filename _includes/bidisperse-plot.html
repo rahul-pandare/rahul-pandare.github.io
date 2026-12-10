@@ -1,0 +1,68 @@
+{% include base_path %}
+<!-- Interactive plot of bidisperse-suspension simulation data. Logic: assets/js/bidisperse-plot.js -->
+<style>
+  .bdp { margin: 1.5em 0; padding: 1em; border: 1px solid rgba(224,224,224,.25); border-radius: 6px; font-size: .8em; }
+  .bdp__row { display: flex; flex-wrap: wrap; gap: .75em 1.5em; align-items: center; margin-bottom: .75em; }
+  .bdp__field { display: flex; flex-direction: column; gap: .25em; min-width: 12em; flex: 1 1 14em; }
+  .bdp__field label, .bdp__label { font-weight: bold; }
+  .bdp select, .bdp button { font: inherit; color: var(--global-text-color); background: var(--global-code-background-color);
+    border: 1px solid rgba(224,224,224,.35); border-radius: 4px; padding: .3em .5em; }
+  .bdp button { cursor: pointer; }
+  .bdp button:hover:not(:disabled) { border-color: var(--global-link-color); }
+  .bdp button:disabled { opacity: .45; cursor: default; }
+  .bdp input[type=range] { width: 100%; accent-color: var(--global-link-color); }
+  .bdp__field--disabled { opacity: .45; }
+  .bdp__checks { display: flex; gap: 1em; font-weight: normal; }
+  .bdp__checks label { font-weight: normal; display: inline-flex; align-items: center; gap: .4em; margin: 0; }
+  .bdp__checks input { width: auto; margin: 0; }
+  .bdp__value { font-family: monospace; }
+  .bdp__status { min-height: 1.4em; margin: .25em 0; }
+  .bdp__status--warn { color: #f89406; }
+  .bdp__plot { width: 100%; height: 440px; }
+  @media (max-width: 600px) { .bdp__plot { height: 360px; } }
+  .bdp__row--cases { margin-top: .75em; }
+  .bdp__note { margin: .5em 0 0; opacity: .8; }
+  .bdp noscript, .bdp__error { color: #ee5f5b; }
+</style>
+
+<div class="bdp" id="bdp" data-src="{{ base_path }}/assets/data/bidisperse_rheology.json">
+  <noscript>This interactive plot needs JavaScript.</noscript>
+  <div class="bdp__row">
+    <div class="bdp__field">
+      <label for="bdp-x">x-axis</label>
+      <select id="bdp-x"></select>
+      <span class="bdp__checks"><label><input type="checkbox" id="bdp-xlog"> log scale</label></span>
+    </div>
+    <div class="bdp__field">
+      <label for="bdp-y">y-axis</label>
+      <select id="bdp-y"></select>
+      <span class="bdp__checks"><label><input type="checkbox" id="bdp-ylog"> log scale</label></span>
+    </div>
+  </div>
+  <div class="bdp__row">
+    <div class="bdp__field">
+      <label for="bdp-ar">Size ratio δ = a<sub>l</sub>/a<sub>s</sub>: <span class="bdp__value" id="bdp-ar-val"></span></label>
+      <input type="range" id="bdp-ar" min="1" max="4" step="0.01" list="bdp-ar-ticks">
+      <datalist id="bdp-ar-ticks"></datalist>
+    </div>
+    <div class="bdp__field" id="bdp-vr-field">
+      <label for="bdp-vr">Small-particle fraction ζ = φ<sub>s</sub>/φ: <span class="bdp__value" id="bdp-vr-val"></span></label>
+      <input type="range" id="bdp-vr" min="0.25" max="0.75" step="0.01" list="bdp-vr-ticks">
+      <datalist id="bdp-vr-ticks"></datalist>
+    </div>
+  </div>
+  <div class="bdp__row">
+    <button type="button" id="bdp-pin">📌 Pin this curve</button>
+    <button type="button" id="bdp-clear" disabled>Clear pins</button>
+  </div>
+  <div class="bdp__status" id="bdp-status" role="status" aria-live="polite"></div>
+  <div class="bdp__plot" id="bdp-plot"></div>
+  <div class="bdp__row bdp__row--cases">
+    <span class="bdp__label">Simulated cases:</span>
+    <span id="bdp-cases" style="display:flex;flex-wrap:wrap;gap:.4em"></span>
+  </div>
+  <p class="bdp__note">Markers = simulation data, shown when both sliders sit on a simulated case. Lines = bilinear interpolation in (δ, ζ) between the four nearest simulated cases, limited to the φ range those cases share (no extrapolation). At δ = 1 the suspension is monodisperse, so ζ has no effect. All data: stress-controlled 2D simulations at σ = 100σ<sub>0</sub>, infinite friction.</p>
+</div>
+
+<script src="https://cdn.plot.ly/plotly-basic-2.35.2.min.js" charset="utf-8"></script>
+<script src="{{ base_path }}/assets/js/bidisperse-plot.js"></script>

@@ -7,10 +7,10 @@ redirect_from:
   - /about.html
 ---
 
-## I am a Ph.D. student at [City College of New York, NY](https://www.ccny.cuny.edu/engineering) 🎓, and I enjoy biking 🚴🏼, hiking 🗻, and scuba diving 🐠.
+## I am a recent chemical engineering Ph.D. grad student from the [City College of New York, NY](https://www.ccny.cuny.edu/engineering) 🎓. I enjoy biking 🚴🏼, hiking 🗻, and scuba diving 🐠.
 
 
-I work with [Prof. Jeffrey Morris](https://www.ccny.cuny.edu/profiles/jeff-morris) and [Prof. Mark Shattuck](https://gibbs.ccny.cuny.edu/people/shattuck/). My research focuses on the fascinating world of **dense suspensions**—complex fluids where microscopic interactions drive macroscopic behavior.
+I worked with [Prof. Jeffrey Morris](https://www.ccny.cuny.edu/profiles/jeff-morris) and [Prof. Mark Shattuck](https://gibbs.ccny.cuny.edu/people/shattuck/). My research focuses on modeling **dense suspension** flows; complex fluids where microscopic interactions drive macroscopic behavior.
 
 ---
 

@@ -10,7 +10,9 @@
 <meta name="HandheldFriendly" content="True">
 <meta name="MobileOptimized" content="320">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' http://localhost:35729;">
+<!-- CSP: allow the CDN scripts the site uses (MathJax + polyfill in head/custom.html, Plotly on the
+     bidisperse post) and inline styles (needed by the theme JS, MathJax and Plotly). -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.plot.ly/plotly-basic-2.35.2.min.js https://cdn.jsdelivr.net/npm/mathjax@3/ https://cdnjs.cloudflare.com/polyfill/ http://localhost:35729; style-src 'self' 'unsafe-inline'; font-src 'self' data: https://cdn.jsdelivr.net/npm/mathjax@3/; img-src 'self' data: blob:;">
 
 <script>
   document.documentElement.className = document.documentElement.className.replace(/\bno-js\b/g, '') + ' js ';
