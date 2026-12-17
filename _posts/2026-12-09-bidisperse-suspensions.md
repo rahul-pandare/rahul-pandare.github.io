@@ -1,5 +1,5 @@
 ---
-title: 'Interplay of small and large partciles: how mixing particle sizes changes the way dense suspensions jam'
+title: 'Effect of bidispersity on dense suspenison rheology'
 date: 2026-12-09
 permalink: /posts/2026/12/bidisperse-suspensions/
 excerpt: 'An interactive tour of my J. Rheol. paper on dense bidisperse suspensions: how the size ratio and the share of small particles move the jamming point, and why suspensions can jam earlier than their average viscosity predicts.'
