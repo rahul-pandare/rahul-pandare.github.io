@@ -1,5 +1,5 @@
 ---
-title: 'One heat exchanger, three methods: finite differences, volumes and elements'
+title: 'Numerical analysis for counterflow heat exchanger'
 date: 2026-12-24
 permalink: /posts/2026/12/heat-exchanger-three-methods/
 excerpt: 'I solve the same three-channel counterflow heat exchanger with finite differences, finite volumes and finite elements. All three agree on an effectiveness of 0.575, about 6% above the textbook estimate, and the 2D model shows that the most conductive wall is not the best one.'
@@ -10,7 +10,7 @@ tags:
   - Python
 ---
 
-*By Rahul Pandare. A short summary; the full report is linked at the end.*
+*The full report is linked at the end.*
 
 Liquid cooling, from GPU cold plates to data-centre heat exchangers, comes down to how heat gets from a hot solid into a moving fluid. This project takes a small version of that problem: a 50 mm long stack of three water channels separated by thin copper walls, with hot water (60 °C) in the outer channels and cold water (20 °C) flowing the opposite way in the middle. The flow in the water and the conduction in the walls are solved together. I wrote three solvers in Python, using **finite differences**, **finite volumes** and **finite elements**, and checked them against each other, against energy balances and against classical heat-exchanger theory.
 
