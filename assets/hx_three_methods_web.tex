@@ -1,0 +1,1221 @@
+\documentclass[11pt,a4paper]{article}
+
+% ----------------------------------------------------------------------------
+% Packages
+% ----------------------------------------------------------------------------
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{amsmath,amssymb,mathtools,bm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\usepackage{siunitx}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage{listings}
+\usepackage[section]{placeins}
+\usepackage[most]{tcolorbox}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=green!40!black,urlcolor=blue!60!black]{hyperref}
+\usepackage[capitalise,noabbrev]{cleveref}
+
+\graphicspath{{../figures/}}
+\sisetup{detect-all, per-mode=symbol, group-minimum-digits=5}
+
+% ----------------------------------------------------------------------------
+% Boxes
+% ----------------------------------------------------------------------------
+\definecolor{keyblue}{HTML}{1F6FB2}
+\definecolor{intgreen}{HTML}{2A9D5C}
+\definecolor{warnred}{HTML}{D1495B}
+\newtcolorbox{keyidea}[1][]{enhanced, breakable, colback=keyblue!5, colframe=keyblue,
+  fonttitle=\bfseries, title={Key idea#1}, boxrule=0.6pt, arc=2pt, left=6pt, right=6pt}
+\newtcolorbox{pitfall}{enhanced, breakable, colback=warnred!5, colframe=warnred,
+  fonttitle=\bfseries, title={Pitfall}, boxrule=0.6pt, arc=2pt, left=6pt, right=6pt}
+
+% ----------------------------------------------------------------------------
+% Code listings
+% ----------------------------------------------------------------------------
+\lstdefinestyle{py}{language=Python, basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{keyblue}\bfseries, commentstyle=\color{gray}\itshape,
+  stringstyle=\color{warnred!80!black}, showstringspaces=false, breaklines=true,
+  frame=single, rulecolor=\color{gray!40}, backgroundcolor=\color{gray!4},
+  numbers=left, numberstyle=\tiny\color{gray}, xleftmargin=1.6em, framexleftmargin=1.4em,
+  columns=fullflexible, keepspaces=true}
+\lstset{style=py}
+
+% ----------------------------------------------------------------------------
+% Notation
+% ----------------------------------------------------------------------------
+\newcommand{\dd}{\mathrm{d}}
+\newcommand{\pd}[2]{\frac{\partial #1}{\partial #2}}
+\newcommand{\Pe}{\mathit{Pe}}
+\newcommand{\Rey}{\mathit{Re}}
+\newcommand{\Nu}{\mathit{Nu}}
+\newcommand{\Pran}{\mathit{Pr}}
+
+\title{\textbf{One Heat Exchanger, Three Methods}\\[4pt]
+\large Finite differences, finite volumes and finite elements for a\\
+conjugate three-channel counterflow heat exchanger}
+\author{Rahul Pandare}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{tcolorbox}[colback=gray!4, colframe=gray!50, boxrule=0.5pt, arc=2pt, title={\textbf{Summary}}, coltitle=black, colbacktitle=gray!15]
+We take one small but realistic thermal problem, a two-dimensional
+three-channel counterflow heat exchanger with copper walls, and solve it three times:
+with the \emph{finite-difference} method (FD), the \emph{finite-volume} method (FVM) and
+the \emph{finite-element} method (FEM). The problem is \emph{conjugate}: heat is carried by
+flowing water and conducted through the solid walls, and the two are solved together.
+Along the way we derive every equation, build every matrix by hand in Python, and check
+the answers against each other and against classical heat-exchanger theory.
+
+\smallskip
+\noindent\textbf{Headline results.} All three methods converge to the same effectiveness,
+$\varepsilon = 0.5752$, with a grid-convergence index below $0.1\%$, and all three
+conserve energy to round-off once the inlet boundary condition is written in conservative
+form. The classical $\varepsilon$--NTU estimate gives $0.544$. The 2D model shows why:
+it captures thermal-entry effects and \emph{axial conduction in the walls}, which makes a
+wall that conducts too well \emph{reduce} the performance of a counterflow exchanger.
+\end{tcolorbox}
+
+\tableofcontents
+
+% ============================================================================
+\section{Why this problem?}
+% ============================================================================
+
+Liquid cooling of high-power electronics, from GPU cold plates to data-centre heat
+exchangers, comes down to one question: how does heat get from a hot solid into a moving
+fluid, and how well can we predict it? Real devices are three-dimensional and turbulent,
+but nearly all of the essential ideas already appear in a much simpler setting:
+\begin{itemize}[nosep]
+  \item heat carried along by a flow (\emph{advection}) competing with heat spreading by
+        \emph{conduction};
+  \item a solid and a fluid exchanging heat across an interface whose temperature nobody
+        knows in advance (a \emph{conjugate} problem);
+  \item counterflow, where the hot and cold streams run in opposite directions;
+  \item boundary conditions at inlets and outlets that look innocent but control whether
+        energy is conserved.
+\end{itemize}
+
+The problem in this article is small enough to solve on a laptop in seconds, yet rich
+enough that the three classical discretisation methods behave visibly differently. The
+goal is not just to get a number but to understand \emph{why} each method gives the number
+it does. By the end you should be able to:
+\begin{enumerate}[nosep]
+  \item write the conjugate energy equation and its boundary conditions from first principles;
+  \item discretise it with FD, FVM and FEM, and explain where the unknowns live in each;
+  \item explain cell Péclet number, numerical diffusion, upwinding and SUPG stabilisation;
+  \item verify a solver with energy balances, grid-convergence studies and Richardson
+        extrapolation;
+  \item interpret the physics: thermal entry, local Nusselt number, $\varepsilon$--NTU,
+        and wall axial conduction.
+\end{enumerate}
+All code is short, uses only free Python packages (NumPy, SciPy, Matplotlib and
+\texttt{scikit-fem}~\citep{gustafsson2020skfem}) and is listed in \cref{app:code}.
+
+% ============================================================================
+\section{The physical problem}
+% ============================================================================
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.95\textwidth]{fig01_geometry}
+  \caption{The three-channel counterflow heat exchanger (vertical direction not to scale).
+  Hot water enters channels 1 and 3 at $x=0$; cold water enters channel 2 at $x=L$ and
+  flows the other way. Copper walls separate the channels and close the stack at top
+  and bottom.}
+  \label{fig:geometry}
+\end{figure}
+
+\Cref{fig:geometry} shows the geometry: a two-dimensional slice through a stack of three
+parallel-plate channels separated by copper walls. The outer channels carry hot water in
+the $+x$ direction; the middle channel carries cold water in the $-x$ direction. Heat
+flows from the hot streams through the internal walls into the cold stream. The stack is
+insulated on its outer faces.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Geometry and properties (water at about \SI{25}{\celsius}, copper walls).}
+  \label{tab:params}
+  \small
+  \begin{tabular}{llll}
+    \toprule
+    Quantity & Symbol & Value & Notes\\
+    \midrule
+    Length & $L$ & \SI{50}{mm} & \\
+    Channel height & $h$ & \SI{0.5}{mm} & $D_h = 2h = \SI{1}{mm}$\\
+    Wall thickness & $t_w$ & \SI{0.2}{mm} & internal and outer walls\\
+    Mean velocity & $U_m$ & \SI{0.1}{m/s} & same in every channel\\
+    Water density & $\rho$ & \SI{997}{kg/m^3} & \\
+    Water specific heat & $c_p$ & \SI{4180}{J/(kg.K)} & \\
+    Water conductivity & $k_f$ & \SI{0.6}{W/(m.K)} & \\
+    Water viscosity & $\mu$ & \SI{8.9e-4}{Pa.s} & \\
+    Wall conductivity & $k_s$ & \SI{400}{W/(m.K)} & copper\\
+    Inlet temperatures & $T_h, T_c$ & \SI{60}{\celsius}, \SI{20}{\celsius} & \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Dimensionless groups.} Before writing any equation it pays to estimate the
+dimensionless numbers, because they tell us which physics matters
+(\cref{tab:groups}).
+
+\begin{table}[htbp]
+  \centering
+  \caption{Dimensionless groups for the base case.}
+  \label{tab:groups}
+  \begin{tabular}{lll}
+    \toprule
+    Group & Value & Meaning\\
+    \midrule
+    $\Rey = \rho U_m D_h/\mu$ & 112 & laminar flow\\
+    $\Pran = \mu c_p/k_f$ & 6.2 & heat diffuses $\sim 6\times$ slower than momentum\\
+    $\Pe = U_m D_h/\alpha_f = \Rey\,\Pran$ & 695 & advection $\gg$ axial conduction in the water\\
+    $K = k_s/k_f$ & 667 & walls conduct far better than water\\
+    $L_{\text{hyd}} \approx 0.05\,\Rey\, D_h$ & \SI{5.6}{mm} & hydrodynamic entry length ($11\%$ of $L$)\\
+    $L_{\text{th}} \approx 0.05\,\Pe\, D_h$ & \SI{35}{mm} & thermal entry length (comparable to $L$)\\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Assumptions.}
+\begin{enumerate}[nosep]
+  \item Steady, two-dimensional, incompressible, Newtonian, laminar flow.
+  \item Hydrodynamically fully developed flow in every channel (the hydrodynamic entry
+        region is only about $11\%$ of the length). The flow is \emph{thermally developing}.
+  \item Constant properties; no buoyancy, radiation or heat generation.
+  \item Negligible viscous heating: the Brinkman number
+        $\mathit{Br} = \mu U_m^2/(k_f\,\Delta T) \sim 10^{-6}$.
+\end{enumerate}
+
+% ============================================================================
+\section{Governing equations}
+% ============================================================================
+
+\subsection{An energy balance on a small box}
+
+Take a fixed control volume of size $\dd x \times \dd y$ (per unit depth). At steady
+state, energy is neither created nor stored, so
+\begin{equation*}
+  \underbrace{\text{net heat carried in by the flow}}_{\text{advection}}
+  \;+\; \underbrace{\text{net heat conducted in}}_{\text{Fourier's law}} \;=\; 0 .
+\end{equation*}
+The flow carries an enthalpy flux $\rho c_p u T$ (per unit area) through the faces
+normal to $x$, and $\rho c_p v T$ through the faces normal to $y$. Conduction carries
+$\bm q = -k\nabla T$. Summing the fluxes through the four faces, dividing by
+$\dd x\,\dd y$ and letting the box shrink gives the \emph{conservative form}
+\begin{equation}
+  \pd{(\rho c_p u T)}{x} + \pd{(\rho c_p v T)}{y}
+  = \pd{}{x}\!\left(k \pd{T}{x}\right) + \pd{}{y}\!\left(k \pd{T}{y}\right).
+  \label{eq:energy-general}
+\end{equation}
+The left side is the net heat \emph{carried out} of the box by the flow; the right side
+is the net heat \emph{conducted into} it. Remember this ``flux in = flux out''
+reading: the finite-volume method is built directly on it.
+
+\subsection{The velocity field}
+
+For fully developed flow, $v = 0$ and $\partial u/\partial x = 0$, and the
+Navier--Stokes equations reduce in each channel to $\mu\,\dd^2 u/\dd y^2 = \dd p/\dd x$
+with no slip at both walls. The solution is the familiar parabola
+\begin{equation}
+  u_i(y) = s_i\,\tfrac{3}{2}\,U_m\left[1 - \left(\frac{2\,(y - y_{c,i})}{h}\right)^2\right],
+  \qquad s_i = (+1,\,-1,\,+1),
+  \label{eq:velocity}
+\end{equation}
+where $y_{c,i}$ is the centreline of channel $i$ and $s_i$ gives the flow direction.
+In the solid walls $u = 0$. \Cref{fig:velocity} shows the profile across the stack.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.42\textwidth]{fig02_velocity}
+  \caption{Fully developed velocity profile across the stack. The two hot channels flow
+  in $+x$, the cold channel in $-x$. The velocity is zero in the copper walls (shaded).}
+  \label{fig:velocity}
+\end{figure}
+
+\begin{keyidea}[: the velocity is known, the temperature is not]
+Because the velocity has a closed form, every numerical error in this article comes from
+the energy equation alone. The temperature problem itself has no closed-form solution:
+three streams coupled through conducting walls, thermally developing, with conduction
+along the walls. That is what the numerical methods are for.
+\end{keyidea}
+
+\subsection{The conjugate energy equation}
+
+With $v = 0$ and $u = u(y)$, \cref{eq:energy-general} becomes, in the fluid,
+\begin{equation}
+  \rho c_p\, u(y)\, \pd{T}{x} = k_f \left(\pd{^2 T}{x^2} + \pd{^2 T}{y^2}\right)
+  \qquad \text{(fluid)},
+  \label{eq:fluid}
+\end{equation}
+and in the walls, where there is no flow,
+\begin{equation}
+  0 = k_s \left(\pd{^2 T}{x^2} + \pd{^2 T}{y^2}\right)
+  \qquad \text{(solid)}.
+  \label{eq:solid}
+\end{equation}
+At every fluid--solid interface the two must be stitched together by two physical
+conditions:
+\begin{equation}
+  T_f = T_s \quad\text{(no temperature jump)}, \qquad
+  k_f \pd{T_f}{n} = k_s \pd{T_s}{n} \quad\text{(heat flux is continuous)}.
+  \label{eq:interface}
+\end{equation}
+This coupling is what \emph{conjugate} means. We cannot treat the wall as a boundary at
+a known temperature, because the wall temperature depends on both streams and on heat
+conducted along the wall. It is an \emph{output} of the problem.
+
+\paragraph{One equation for the whole domain.} Instead of two equations plus interface
+conditions, we write a single equation valid everywhere,
+\begin{equation}
+  \boxed{\;\rho c_p\, u(y)\, \pd{T}{x} = \pd{}{x}\!\left(k(y) \pd{T}{x}\right)
+  + \pd{}{y}\!\left(k(y) \pd{T}{y}\right)\;}
+  \label{eq:unified}
+\end{equation}
+with $k(y) = k_f$ in the water and $k_s$ in the copper, and $u(y)$ from
+\cref{eq:velocity} (zero in the walls). In the fluid it reduces to \cref{eq:fluid}, in
+the solid to \cref{eq:solid}. Crucially, because $k$ stays \emph{inside} the derivative,
+any discretisation that balances fluxes between neighbouring points will enforce the
+flux-continuity condition~\eqref{eq:interface} automatically.
+
+\begin{pitfall}
+Writing the diffusion term as $k\,\nabla^2 T$ instead of $\nabla\cdot(k\nabla T)$ is
+correct inside each material but wrong at the interface, where $k$ jumps by a factor
+of 667. The non-conservative form simply has no information about the jump, and the
+interface flux comes out wrong.
+\end{pitfall}
+
+\subsection{Boundary conditions}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Boundary conditions.}
+  \label{tab:bcs}
+  \begin{tabular}{ll}
+    \toprule
+    Boundary & Condition\\
+    \midrule
+    Hot inlets ($x=0$, channels 1 and 3) & Danckwerts inflow with $T_{\text{in}} = T_h$, \cref{eq:danckwerts}\\
+    Cold inlet ($x=L$, channel 2) & Danckwerts inflow with $T_{\text{in}} = T_c$\\
+    Outlets ($x=L$ for 1, 3; $x=0$ for 2) & $\partial T/\partial x = 0$ (no conduction across the outlet)\\
+    Wall ends ($x=0$ and $x=L$, solid) & $\partial T/\partial x = 0$ (adiabatic)\\
+    Outer faces ($y=0$ and $y=H$) & $\partial T/\partial y = 0$ (adiabatic)\\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The outlet and wall conditions are standard. The inlet deserves a closer look. The
+obvious choice is a Dirichlet condition, $T = T_{\text{in}}$ on the inlet plane. But
+with conduction in the equation, heat can then cross the inlet plane by conduction
+too, in either direction, and that heat appears from nowhere in the energy balance. A
+cleaner statement, familiar to chemical engineers from reactor theory~\citep{danckwerts1953},
+is that the \emph{total} flux entering through the inlet, advective plus conductive,
+equals what the incoming fluid brings with it:
+\begin{equation}
+  -k \pd{T}{n} = \rho c_p |u| \,\bigl(T - T_{\text{in}}\bigr)
+  \qquad \text{on inlet boundaries},
+  \label{eq:danckwerts}
+\end{equation}
+where $n$ is the outward normal. At high Péclet number the two conditions give nearly the
+same answer. But only \cref{eq:danckwerts} lets the discrete solution conserve energy
+exactly, as we will see in \cref{sec:fd-bc}.
+
+\subsection{Dimensionless form}
+
+With $x^* = x/D_h$, $y^* = y/D_h$, $u^* = u/U_m$, $\kappa = k/k_f$ and
+$\theta = (T - T_c)/(T_h - T_c)$, \cref{eq:unified} becomes
+\begin{equation}
+  u^* \pd{\theta}{x^*} = \frac{1}{\Pe}\,\nabla^*\!\cdot\!\left(\kappa\, \nabla^* \theta\right),
+  \label{eq:dimless}
+\end{equation}
+so the solution depends on $\Pe$, $K = k_s/k_f$ and the geometric ratios $L/D_h$,
+$t_w/h$. Two physical consequences follow immediately:
+\begin{itemize}[nosep]
+  \item With $\Pe \approx 700$, \emph{axial} conduction in the water is negligible
+        compared with advection. Heat moves along the channel because the water carries
+        it, and \emph{across} the channel by conduction.
+  \item With $K \approx 670$, the copper walls are nearly isothermal across their
+        thickness but can conduct heat a long way \emph{along} the exchanger, from its hot
+        end towards its cold end. In a counterflow exchanger this is a parasitic
+        ``short circuit'' that we will meet again in \cref{sec:parametric}.
+\end{itemize}
+
+\subsection{Quantities of interest and the global energy balance}
+\label{sec:qoi}
+
+The \emph{bulk} (mixed-mean) temperature of channel $i$ is the flow-weighted average
+\begin{equation}
+  T_{b,i}(x) = \frac{\int u_i\, T\, \dd y}{\int u_i\, \dd y}.
+\end{equation}
+With equal mass flows $\dot m' = \rho U_m h$ per unit depth in all channels, the cold
+stream has the smaller capacity rate ($C_{\min} = \dot m' c_p$, $C_r = 1/2$), so the
+\emph{effectiveness} is
+\begin{equation}
+  \varepsilon = \frac{T_{b,c,\text{out}} - T_c}{T_h - T_c}.
+\end{equation}
+Integrating \cref{eq:unified} over the whole domain, with every outer boundary adiabatic
+and the Danckwerts inflow condition, gives the exact global balance
+\begin{equation}
+  \underbrace{\dot m' c_p \sum_{\text{hot}} \bigl(T_h - T_{b,\text{out}}\bigr)}_{Q_{\text{hot}}}
+  \;=\;
+  \underbrace{\dot m' c_p \bigl(T_{b,c,\text{out}} - T_c\bigr)}_{Q_{\text{cold}}}.
+  \label{eq:balance}
+\end{equation}
+The relative imbalance $(Q_{\text{hot}} - Q_{\text{cold}})/Q_{\text{cold}}$ is our first
+and most important check on every solver.
+
+The local \emph{Nusselt number} on the cold-channel wall measures how effectively heat
+crosses into the cold fluid:
+\begin{equation}
+  \Nu(x) = \frac{q''_w(x)\, D_h}{k_f\,\bigl(T_w(x) - T_{b,c}(x)\bigr)}.
+\end{equation}
+
+% ============================================================================
+\section{Three ways to turn a PDE into a linear system}
+% ============================================================================
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{fig03_grids}
+  \caption{Where the unknowns live. FD stores temperatures at grid nodes, with a row
+  of nodes on the interface. FVM stores cell averages, and the interface is a cell
+  face. FEM stores nodal coefficients of piecewise-linear functions on triangles whose
+  edges follow the interface.}
+  \label{fig:grids}
+\end{figure}
+
+All three methods replace the continuous field $T(x,y)$ with a finite list of numbers
+and replace the PDE with a sparse linear system
+\begin{equation}
+  \mathbf{A}\,\mathbf{T} = \mathbf{b}.
+\end{equation}
+They differ in \emph{what the numbers mean} (\cref{fig:grids}) and in \emph{which form
+of the equation} they approximate:
+\begin{center}
+\begin{tabular}{lll}
+  \toprule
+  Method & Unknowns & Equation approximated\\
+  \midrule
+  FD  & point values $T_{i,j}$ at nodes & differential form, via Taylor series\\
+  FVM & cell averages $\bar T_P$ & integral (flux-balance) form over each cell\\
+  FEM & coefficients of basis functions & weak (variational) form\\
+  \bottomrule
+\end{tabular}
+\end{center}
+All three use the same structured grid here: $N_x$ uniform intervals along the
+exchanger and a uniform spacing within each layer, with grid lines on every
+interface. The base grid ($m = 1$) has 50 intervals in $x$, 8 per channel and 2 per
+wall in $y$, and every refinement level doubles all three. Using the same grid makes the
+comparison fair.
+
+% ============================================================================
+\section{The finite-difference method}
+\label{sec:fd}
+% ============================================================================
+
+\subsection{Derivatives from Taylor series}
+
+Expanding $T$ about node $i$,
+\begin{equation*}
+  T_{i\pm1} = T_i \pm \Delta x\, T'_i + \tfrac{1}{2}\Delta x^2\, T''_i
+  \pm \tfrac{1}{6}\Delta x^3\, T'''_i + \tfrac{1}{24}\Delta x^4\, T''''_i + \dots
+\end{equation*}
+Adding the two expansions gives the second-order central approximation of the second
+derivative, and subtracting them gives the first derivative:
+\begin{equation}
+  T''_i = \frac{T_{i+1} - 2T_i + T_{i-1}}{\Delta x^2} + \mathcal{O}(\Delta x^2),
+  \qquad
+  T'_i = \frac{T_{i+1} - T_{i-1}}{2\Delta x} + \mathcal{O}(\Delta x^2).
+\end{equation}
+
+\subsection{Variable conductivity: difference the fluxes}
+
+For $\partial_y(k\,\partial_y T)$ we difference the \emph{flux} $k\,\partial_y T$
+evaluated half-way between nodes:
+\begin{equation}
+  \pd{}{y}\!\left(k \pd{T}{y}\right)\bigg|_{j} \approx
+  \frac{1}{\Delta y_j^c}\left[
+    k_{j+\frac12}\,\frac{T_{j+1} - T_j}{\Delta y_{j+\frac12}}
+  - k_{j-\frac12}\,\frac{T_j - T_{j-1}}{\Delta y_{j-\frac12}}\right],
+  \qquad
+  \Delta y_j^c = \tfrac12\left(\Delta y_{j-\frac12} + \Delta y_{j+\frac12}\right),
+  \label{eq:fd-diff}
+\end{equation}
+where $\Delta y_{j\pm\frac12}$ are the spacings to the neighbouring nodes. Because a
+row of nodes sits \emph{on} each interface, every segment between two nodes lies in a
+single material, so $k_{j\pm\frac12}$ is simply the conductivity of that segment. For
+the $x$-direction, a node on an interface represents a strip that is half water and
+half copper, so it uses the thickness-weighted (parallel) average
+$k^x_j = (k_{j-\frac12}\Delta y_{j-\frac12} + k_{j+\frac12}\Delta y_{j+\frac12})/
+(\Delta y_{j-\frac12} + \Delta y_{j+\frac12})$.
+
+\subsection{The convective term and the cell Péclet number}
+\label{sec:fd-conv}
+
+The natural choice, central differencing of $\rho c_p u\,\partial T/\partial x$, is
+second-order accurate. The catch is visible in a 1D model problem,
+$u\,T' = \alpha\, T''$ on $[0,1]$ with $T(0)=0$, $T(1)=1$
+(\cref{fig:cd1d}). When the \emph{cell Péclet number}
+\begin{equation}
+  \Pe_\Delta = \frac{|u|\,\Delta x}{\alpha}
+\end{equation}
+exceeds 2, the central scheme produces unphysical wiggles: temperatures below the
+minimum boundary value. The reason is algebraic. The coefficient of $T_{i+1}$ in the
+discrete equation is $-\alpha/\Delta x^2 + u/(2\Delta x)$, which changes sign at
+$\Pe_\Delta = 2$, and once a neighbour's coefficient has the wrong sign the solution is
+no longer guaranteed to be a weighted average of its neighbours.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.92\textwidth]{fig04_cd1d}
+  \caption{Model problem $u T' = \alpha T''$ with global Péclet number 40. Left: on a
+  coarse grid ($\Pe_\Delta = 4$) central differencing oscillates and undershoots below
+  zero, while upwinding is smooth but smeared. Right: with $\Pe_\Delta = 1$ both are
+  well behaved.}
+  \label{fig:cd1d}
+\end{figure}
+
+\emph{Upwinding} takes the derivative from the side the flow comes from:
+\begin{equation}
+  u \pd{T}{x}\bigg|_i \approx
+  \begin{cases}
+    u\,(T_i - T_{i-1})/\Delta x, & u > 0,\\
+    u\,(T_{i+1} - T_i)/\Delta x, & u < 0.
+  \end{cases}
+  \label{eq:upwind}
+\end{equation}
+All neighbour coefficients now have the right sign for any $\Delta x$, so the solution
+stays bounded. The price is accuracy. A Taylor expansion of \cref{eq:upwind} shows that
+upwinding solves, to leading order,
+\begin{equation}
+  u \pd{T}{x} = \Bigl(\alpha + \underbrace{\tfrac12 |u|\,\Delta x}_{\alpha_{\text{num}}}\Bigr)\pd{^2T}{x^2} + \mathcal{O}(\Delta x^2),
+  \label{eq:modified}
+\end{equation}
+so it quietly adds an \emph{artificial} diffusivity $\alpha_{\text{num}} = |u|\Delta x/2$.
+This is the \emph{modified-equation} view of numerical diffusion.
+
+\paragraph{What this means for our problem.} Here $\alpha_f = \SI{1.44e-7}{m^2/s}$
+and $|u| \le \SI{0.15}{m/s}$. On the base grid ($\Delta x = \SI{1}{mm}$) the cell
+Péclet number reaches about $10^3$, and keeping $\Pe_\Delta < 2$ would need
+$\Delta x \lesssim \SI{2}{\micro m}$, or about $25\,000$ nodes along the exchanger. So we
+upwind. The artificial diffusivity is far larger than the physical one, but what matters
+is how it compares with \emph{advection}: the effective axial Péclet number based on the
+length is $U_m L/\alpha_{\text{num}} \sim 2L/\Delta x$, which is 100 on the base grid and
+1600 on the finest. Axial smearing therefore costs about one percent in
+effectiveness on the base grid, and that error falls linearly with $\Delta x$ (\cref{sec:verification}).
+
+\subsection{Boundary conditions and a lesson in conservation}
+\label{sec:fd-bc}
+
+Zero-gradient boundaries use a \emph{ghost node}: for $\partial T/\partial x = 0$ at
+$i = 0$, set $T_{-1} = T_1$, which turns the diffusion stencil into
+$2k(T_1 - T_0)/\Delta x^2$. The inlet is where the interesting choice is made.
+
+\begin{itemize}
+  \item \textbf{Dirichlet inlet} (the textbook choice): replace the equation of every
+        inlet node by $T_{0,j} = T_h$.
+  \item \textbf{Danckwerts inlet}, \cref{eq:danckwerts}: treat the inlet node as owning
+        half a cell of width $\Delta x/2$. Fluid at $T_h$ enters through its upstream
+        face, fluid at $T_0$ leaves through its downstream face, and conduction acts
+        through the downstream face only. The node equation becomes
+        \begin{equation}
+          \frac{2\beta_j}{\Delta x}\bigl(T_{0,j} - T_h\bigr)
+          - \frac{2k^x_j}{\Delta x^2}\bigl(T_{1,j} - T_{0,j}\bigr)
+          - \bigl[\text{$y$-diffusion, \cref{eq:fd-diff}}\bigr] = 0,
+          \qquad \beta_j = \rho c_p u(y_j).
+        \end{equation}
+        Outlet nodes are closed the same way.
+\end{itemize}
+
+The difference is striking (\cref{tab:dirichlet}). With the Dirichlet inlet, the energy
+imbalance stalls at about $0.5\%$ however fine the grid. The fixed-temperature inlet
+planes act as heat sources and sinks: heat conducts across them, and that heat is invisible to the bulk balance. With
+the Danckwerts closure the imbalance drops to round-off on \emph{every} grid, and the
+effectiveness converges to a slightly different value. The two versions are solving
+two slightly different continuous problems.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Finite differences with two inlet treatments (upwind convection).}
+  \label{tab:dirichlet}
+  \begin{tabular}{rrcccc}
+    \toprule
+    & & \multicolumn{2}{c}{Dirichlet inlet} & \multicolumn{2}{c}{Danckwerts inlet}\\
+    \cmidrule(lr){3-4}\cmidrule(lr){5-6}
+    $m$ & nodes & $\varepsilon$ & imbalance & $\varepsilon$ & imbalance\\
+    \midrule
+    1  & 1\,683   & 0.56905 & $8.3\times10^{-3}$ & 0.56286 & $3\times10^{-13}$\\
+    2  & 6\,565   & 0.57602 & $6.5\times10^{-3}$ & 0.57079 & $2\times10^{-13}$\\
+    4  & 25\,929  & 0.57799 & $5.6\times10^{-3}$ & 0.57345 & $1\times10^{-11}$\\
+    8  & 103\,057 & 0.57858 & $5.2\times10^{-3}$ & 0.57445 & $7\times10^{-11}$\\
+    16 & 410\,913 & 0.57880 & $5.0\times10^{-3}$ & 0.57486 & $5\times10^{-11}$\\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{keyidea}[: conservation is a property of the discretisation, not the PDE]
+A finite-difference scheme derived purely from Taylor series need not conserve energy,
+even when the PDE does. Writing the boundary nodes as half control volumes turns our
+FD scheme into a \emph{vertex-centred finite-volume} scheme, and conservation follows.
+This is the bridge to the next section.
+\end{keyidea}
+
+\subsection{Assembly}
+
+Every node $(i,j)$ gets one row of the matrix, with index $p = j\,(N_x+1) + i$. Each
+interior row has five non-zeros (the node and its four neighbours). The heart of the
+assembly loop is:
+
+\begin{lstlisting}
+for j in range(nJ):
+    for i in range(nI):
+        p = idx(i, j)
+        diag = 0.0
+        # diffusion in y: flux form, segment conductivities
+        if j < Ny:
+            c = k_a[j] / (dy_a[j] * dyc[j]); add(p, idx(i, j+1), -c); diag += c
+        if j > 0:
+            c = k_b[j] / (dy_b[j] * dyc[j]); add(p, idx(i, j-1), -c); diag += c
+        # diffusion in x (ghost node at the ends) ... omitted
+        # convection: first-order upwind
+        if beta[j] > 0:
+            diag += beta[j] / dx; add(p, idx(i-1, j), -beta[j] / dx)
+        elif beta[j] < 0:
+            diag += -beta[j] / dx; add(p, idx(i+1, j), beta[j] / dx)
+        add(p, p, diag)
+\end{lstlisting}
+The sparse system is solved directly with \texttt{scipy.sparse.linalg.spsolve}. The
+problem is linear, so no iteration is needed.
+
+% ============================================================================
+\section{The finite-volume method}
+\label{sec:fvm}
+% ============================================================================
+
+\subsection{Balance the fluxes on every cell}
+
+The finite-volume method starts from the integral form of \cref{eq:unified}: for every
+cell $\Omega_P$ with boundary $\partial\Omega_P$,
+\begin{equation}
+  \oint_{\partial\Omega_P} \Bigl(\rho c_p u T\, \bm e_x - k \nabla T\Bigr)\cdot \bm n \,\dd s = 0 .
+  \label{eq:fv-integral}
+\end{equation}
+In words, the total heat leaving the cell through its faces, carried or conducted, is
+zero. The unknown is the cell average $T_P$, and the faces of our grid coincide with
+the material interfaces, so every cell is either entirely water or entirely copper.
+All the work is in approximating the face fluxes.
+
+\subsection{Diffusive flux and the harmonic mean}
+
+Between two vertically adjacent cells $P$ (below) and $N$ (above), heat crosses half
+of cell $P$ and then half of cell $N$. These are two thermal resistances in series,
+so the flux through the face of width $\Delta x$ is
+\begin{equation}
+  Q_{PN} = G_{PN}\,(T_P - T_N),
+  \qquad
+  G_{PN} = \frac{\Delta x}{\dfrac{\Delta y_P}{2k_P} + \dfrac{\Delta y_N}{2k_N}} .
+  \label{eq:harmonic}
+\end{equation}
+For equal cell sizes this corresponds to a face conductivity
+$k_{\text{face}} = 2k_Pk_N/(k_P + k_N)$, the \emph{harmonic mean}. At a water--copper
+face it gives $k_{\text{face}} \approx 2k_f = \SI{1.2}{W/(m.K)}$: the series
+combination is dominated by the poor conductor, exactly as in an electrical circuit.
+The arithmetic mean, $(k_f + k_s)/2 \approx \SI{200}{W/(m.K)}$, would overestimate the
+interface flux by two orders of magnitude.
+
+\subsection{Advective flux}
+
+Through an $x$-face of a cell in row $j$, the advective heat flow is
+$F_j\,T_{\text{face}}$ with the capacity flux $F_j = \rho c_p \bar u_j \Delta y_j$.
+Two details matter:
+\begin{itemize}[nosep]
+  \item $\bar u_j$ is the \emph{exact} average of the parabola over the cell, so the
+        discrete mass flow equals the true mass flow on any grid.
+  \item The face temperature is the \emph{upwind} cell value. On an inflow boundary
+        face it is $T_{\text{in}}$ (the Danckwerts condition), and on an outflow face it
+        is $T_P$ with no conductive flux.
+\end{itemize}
+For an interior fluid cell with flow in $+x$, the discrete balance is therefore
+\begin{equation}
+  F_j\,\bigl(T_P - T_W\bigr) + \sum_{\text{nb}} G_{P,\text{nb}}\,\bigl(T_P - T_{\text{nb}}\bigr) = 0,
+\end{equation}
+with the sum over the four neighbours (conductances
+$G = k\Delta y/\Delta x$ horizontally and \cref{eq:harmonic} vertically).
+
+\subsection{Why conservation is guaranteed}
+
+Each interior face flux appears twice in the global sum of all cell balances: once
+leaving one cell and once entering its neighbour, with the same value. Summing every
+cell equation, all interior fluxes cancel (they \emph{telescope}), and only the boundary
+fluxes remain. With adiabatic walls and the inflow/outflow treatment above, this sum is
+exactly \cref{eq:balance}. The FVM therefore conserves energy to machine precision on
+\emph{any} grid, however coarse, by construction (\cref{tab:convergence}).
+
+
+% ============================================================================
+\section{The finite-element method}
+\label{sec:fem}
+% ============================================================================
+
+\subsection{From the PDE to the weak form}
+
+Multiply the residual of \cref{eq:unified} by an arbitrary \emph{test function}
+$v(x,y)$ and integrate over the domain $\Omega$:
+\begin{equation*}
+  \int_\Omega \Bigl[\beta\,\pd{T}{x} - \nabla\cdot(k\nabla T)\Bigr] v\, \dd A = 0,
+  \qquad \beta(y) = \rho c_p u(y).
+\end{equation*}
+Integrating the diffusion term by parts (the divergence theorem) moves one derivative
+onto $v$:
+\begin{equation}
+  \int_\Omega k\, \nabla T\cdot\nabla v\, \dd A
+  + \int_\Omega \beta\, \pd{T}{x}\, v \,\dd A
+  - \oint_{\partial\Omega} k \pd{T}{n}\, v\, \dd s = 0 .
+  \label{eq:weak-raw}
+\end{equation}
+The boundary integral is where the boundary conditions enter, and FEM handles them
+elegantly:
+\begin{itemize}[nosep]
+  \item On adiabatic walls and outlets $k\,\partial T/\partial n = 0$, so the term simply
+        vanishes. These \emph{natural} conditions need no code at all.
+  \item On inlets, \cref{eq:danckwerts} gives $-k\,\partial T/\partial n = |\beta|(T - T_{\text{in}})$,
+        so the boundary term becomes a \emph{Robin} contribution.
+\end{itemize}
+The weak problem is therefore: find $T$ such that, for every test function $v$,
+\begin{equation}
+  \boxed{\;
+  \int_\Omega k\, \nabla T\cdot\nabla v \,\dd A
+  + \int_\Omega \beta\, \pd{T}{x}\, v \,\dd A
+  + \int_{\Gamma_{\text{in}}} |\beta|\, T\, v \,\dd s
+  = \int_{\Gamma_{\text{in}}} |\beta|\, T_{\text{in}}\, v \,\dd s .\;}
+  \label{eq:weak}
+\end{equation}
+Notice that $k$ appears only as $k\,\nabla T\cdot\nabla v$ integrated element by
+element. Interface flux continuity is built into the weak form, and no averaging of $k$
+is needed at all.
+
+\subsection{Galerkin discretisation}
+
+Each rectangle of the grid is split into two triangles, and $T$ is approximated as
+$T_h = \sum_a T_a \phi_a(x,y)$, where $\phi_a$ is the piecewise-linear ``hat'' function
+that equals 1 at node $a$ and 0 at every other node. In the \emph{Galerkin} method the
+test functions are the same hats, $v = \phi_b$, so \cref{eq:weak} yields one equation per
+node:
+\begin{equation}
+  \sum_a \Bigl[
+    \underbrace{\int k\,\nabla\phi_a\cdot\nabla\phi_b}_{\text{stiffness}}
+  + \underbrace{\int \beta\, \partial_x\phi_a\, \phi_b}_{\text{convection}}
+  + \underbrace{\int_{\Gamma_{\text{in}}} |\beta|\,\phi_a\phi_b}_{\text{Robin}}
+  \Bigr] T_a
+  = \int_{\Gamma_{\text{in}}} |\beta|\,T_{\text{in}}\,\phi_b .
+\end{equation}
+Integrals are evaluated element by element with Gauss quadrature, which takes the exact
+parabolic $\beta(y)$ and the piecewise constant $k$ at the quadrature points. Element
+edges lie on the interfaces, so each element is a single material.
+
+\subsection{Why plain Galerkin wiggles, and how SUPG fixes it}
+
+For advection-dominated problems, Galerkin FEM behaves much like central differencing:
+it is accurate, but it oscillates when the element Péclet number is large. The standard
+remedy is the \emph{streamline-upwind Petrov--Galerkin} (SUPG) method of Brooks and
+Hughes~\citep{brooks1982}. SUPG adds a term that acts only along the flow direction:
+\begin{equation}
+  + \int_\Omega \tau\, \Bigl(\beta \pd{v}{x}\Bigr)\Bigl(\beta \pd{T}{x} - \nabla\cdot(k\nabla T)\Bigr)\dd A,
+  \qquad
+  \tau = \frac{h_x}{2|\beta|}\Bigl(\coth \Pe_h - \frac{1}{\Pe_h}\Bigr),
+  \quad \Pe_h = \frac{|\beta|\, h_x}{2k}.
+  \label{eq:supg}
+\end{equation}
+For linear elements the second-derivative term vanishes inside each element. Two
+properties make SUPG attractive:
+\begin{itemize}[nosep]
+  \item It is \emph{consistent}: the added term is proportional to the residual of the
+        PDE, so the exact solution still satisfies the stabilised equations. Plain
+        artificial diffusion does not have this property.
+  \item The function $\coth \Pe_h - 1/\Pe_h$ switches the stabilisation off when the
+        element Péclet number is small and on when it is large. In 1D it reproduces the
+        nodally exact solution of the model problem.
+\end{itemize}
+
+\subsection{Global conservation in FEM}
+
+Choose $v = 1$ in \cref{eq:weak} (the sum of all hat functions equals 1). The stiffness
+term vanishes, the SUPG term vanishes because $\partial v/\partial x = 0$, and since
+$\beta$ does not depend on $x$, the convection integral becomes a boundary integral.
+What remains is
+\begin{equation}
+  \sum_{\text{outlets}} \int |\beta|\, T_h \,\dd s = \sum_{\text{inlets}} \int |\beta|\, T_{\text{in}}\, \dd s,
+\end{equation}
+which is exactly \cref{eq:balance}. Galerkin FEM with the weak Danckwerts condition is
+therefore \emph{globally} conservative, although not cell by cell like the FVM. To see
+this numerically, the outlet bulk temperatures must be computed with the same
+quadrature as the solver, not by post-processing nodal values.
+
+\FloatBarrier
+\subsection{Implementation}
+
+With \texttt{scikit-fem} the weak form is written almost exactly as it appears in
+\cref{eq:weak,eq:supg}:
+
+\begin{lstlisting}
+@BilinearForm
+def a(T, v, w):
+    y = w.x[1]
+    k, bt = conductivity(y), rho * cp * velocity(y)
+    form = k * dot(grad(T), grad(v)) + bt * T.grad[0] * v        # Galerkin
+    Peh = abs(bt) * hx / (2 * k)
+    tau = hx / (2 * abs(bt)) * (1 / tanh(Peh) - 1 / Peh)           # (safe-guarded in code)
+    return form + tau * bt * v.grad[0] * bt * T.grad[0]          # SUPG
+
+@BilinearForm
+def robin(T, v, w):                     # assembled on inlet facets only
+    return abs(rho * cp * velocity(w.x[1])) * T * v
+\end{lstlisting}
+
+
+% ============================================================================
+\section{Verification: are the numbers right?}
+\label{sec:verification}
+% ============================================================================
+
+A solver that runs without errors is not necessarily correct. We use three checks:
+global energy conservation, grid convergence with Richardson extrapolation, and
+agreement between independent methods.
+
+\subsection{Energy conservation and grid convergence}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Grid convergence of all three methods. $T_{c,\text{out}}$ and
+  $T_{h,\text{out}}$ are outlet bulk temperatures in \si{\celsius}. Times are for
+  assembly plus direct solve in Python on a two-core machine. The FD assembly is a
+  plain Python loop, so its time is not representative of a compiled code.}
+  \label{tab:convergence}
+  \small
+  \begin{tabular}{lrrrcccr}
+    \toprule
+    Method & $m$ & unknowns & non-zeros & $\varepsilon$ & $T_{c,\text{out}}$ & $T_{h,\text{out}}$ & time [s]\\
+    \midrule
+    FD  & 1  & 1\,683   & 8\,247     & 0.56286 & 42.514 & 48.743 & 0.01\\
+        & 4  & 25\,929  & 128\,985   & 0.57345 & 42.938 & 48.531 & 0.13\\
+        & 16 & 410\,913 & 2\,051\,937 & 0.57486 & 42.994 & 48.503 & 4.0\\
+    \midrule
+    FVM & 1  & 1\,600   & 7\,836     & 0.57125 & 42.850 & 48.575 & 0.004\\
+        & 4  & 25\,600  & 127\,344   & 0.57399 & 42.960 & 48.520 & 0.07\\
+        & 16 & 409\,600 & 2\,045\,376 & 0.57489 & 42.996 & 48.502 & 3.1\\
+    \midrule
+    FEM & 1  & 1\,683   & 10\,647    & 0.57279 & 42.911 & 48.546 & 0.02\\
+        & 4  & 25\,929  & 167\,385   & 0.57410 & 42.964 & 48.518 & 0.25\\
+        & 16 & 410\,913 & 2\,666\,337 & 0.57491 & 42.997 & 48.502 & 10.4\\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\Cref{tab:convergence} lists results on grids $m = 1, 4, 16$ (all five levels are in
+the code output). For every method and every grid, the relative energy imbalance is
+below $3\times10^{-10}$, which is round-off. On the finest grid the three methods agree
+on the outlet temperatures to within \SI{0.003}{K}.
+
+\paragraph{Richardson extrapolation.} If the error behaves like $C h^p$, three solutions
+$f_1, f_2, f_3$ (finest first) on grids refined by a ratio $r = 2$ give the
+\emph{observed order} and an extrapolated grid-independent value:
+\begin{equation}
+  p = \frac{\ln\bigl[(f_3 - f_2)/(f_2 - f_1)\bigr]}{\ln r},
+  \qquad
+  f_{\text{ext}} = f_1 + \frac{f_1 - f_2}{r^p - 1}.
+\end{equation}
+Roache's \emph{grid convergence index}~\citep{roache1997},
+$\text{GCI} = 1.25\,|(f_1 - f_2)/f_1|/(r^p - 1)$, turns this into an error band on the
+finest-grid result.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Richardson extrapolation of the effectiveness from the three finest grids.}
+  \label{tab:richardson}
+  \begin{tabular}{lccc}
+    \toprule
+    Method & observed order $p$ & $\varepsilon_{\text{ext}}$ & GCI\\
+    \midrule
+    FD  & 1.27 & 0.57515 & 0.063\%\\
+    FVM & 0.92 & 0.57524 & 0.075\%\\
+    FEM & 0.83 & 0.57529 & 0.082\%\\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The extrapolated values agree to within $1.4\times10^{-4}$, well inside the GCI bands
+(\cref{tab:richardson}). We take $\varepsilon = 0.5752$ as the grid-independent answer,
+giving a cold outlet temperature of \SI{43.0}{\celsius} and a transferred heat of about
+\SI{4.8}{kW} per metre of depth (an average flux of \SI{48}{kW/m^2} through the two
+internal walls). The observed orders are close to 1, consistent with first-order
+upwinding in FD and FVM and with the first-order axial error that all three methods
+share (see below).
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{fig08_convergence}
+  \caption{Left: error in effectiveness against the number of unknowns, relative to the
+  mean extrapolated value. All conservative schemes converge at first order in $h$
+  (slope $-\tfrac12$ against $N$ in 2D). FD with a Dirichlet inlet stalls: it converges to
+  a different problem. Right: refining only $x$ (solid) or only $y$ (open). The
+  axial error is first order and similar for all methods. The transverse error is large
+  for FD on coarse grids and has the opposite sign for FVM and FEM.}
+  \label{fig:convergence}
+\end{figure}
+
+\paragraph{Which direction dominates the error?} The right panel of
+\cref{fig:convergence} refines one direction at a time.
+\begin{itemize}[nosep]
+  \item \emph{Axial ($x$) refinement}: the error halves with each doubling for all
+        three methods. This is the signature of first-order numerical diffusion,
+        \cref{eq:modified}. Switching the FD scheme to second-order upwinding barely
+        changed this behaviour ($\varepsilon = 0.5682 \to 0.5728$ over the same five
+        grids, against $0.5683 \to 0.5730$ for first-order upwind). This suggests that
+        the axial error is dominated by the inlet regions, where the temperature changes
+        abruptly, and by the first-order boundary closures, rather than by the interior
+        stencil.
+  \item \emph{Transverse ($y$) refinement}: with only 4 cells per channel, FD
+        underestimates the effectiveness by about $5\%$ ($0.546$), while FVM and FEM
+        overestimate it by about $0.6\%$ and $1.8\%$. FD approaches from below, the
+        others from above, and all meet at $0.5746$ with 64 cells per channel. Resolving
+        the thermal boundary layer next to the wall is what matters most on coarse
+        grids.
+\end{itemize}
+
+
+\FloatBarrier
+\subsection{Stabilisation in practice}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Boundedness of the schemes. Physically, $\SI{20}{\celsius} \le T \le \SI{60}{\celsius}$
+  everywhere.}
+  \label{tab:stab}
+  \begin{tabular}{llccc}
+    \toprule
+    Grid & Scheme & $\varepsilon$ & $T_{\min}$ [\si{\celsius}] & $T_{\max}$ [\si{\celsius}]\\
+    \midrule
+    $m=1$ & FD, first-order upwind  & 0.5629 & 20.006 & 60.000\\
+          & FD, second-order upwind & 0.5630 & 20.006 & 60.000\\
+          & FD, central             & 0.5653 & 20.006 & 60.000\\
+          & FEM, SUPG               & 0.5728 & 19.868 & 60.099\\
+          & FEM, plain Galerkin     & 0.5778 & 19.148 & 60.635\\
+    \midrule
+    $m=4$ & FD, central             & 0.5736 & 19.999 & 60.001\\
+          & FEM, SUPG               & 0.5741 & 19.980 & 60.015\\
+          & FEM, plain Galerkin     & 0.5754 & 19.558 & 60.330\\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.62\textwidth]{fig09_supg}
+  \caption{Temperature near the cold inlet on the coarse grid. Plain Galerkin FEM
+  undershoots below the inlet temperature of \SI{20}{\celsius}; SUPG removes most of the
+  undershoot and follows the fine-grid reference.}
+  \label{fig:supg}
+\end{figure}
+
+\Cref{tab:stab,fig:supg} show two interesting results. Plain Galerkin FEM over- and
+undershoots by up to $2\%$ of the temperature range near the inlets, and SUPG reduces
+this by a factor of about six. SUPG reduces oscillations but does not guarantee strict
+boundedness. Central FD, by contrast, stays bounded here, even though the cell
+Péclet number is far above 2. The reason is the geometry. The cells are long and thin
+($\Delta x/\Delta y = 16$), so transverse conduction adds a large positive term to every
+diagonal entry and keeps the matrix close to diagonally dominant. That damps the
+wiggles of \cref{fig:cd1d}. This is a property of this problem, not a general licence
+to use central differencing for advection.
+
+% ============================================================================
+\section{Results: what the exchanger is doing}
+\label{sec:results}
+% ============================================================================
+
+\subsection{Temperature field}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.92\textwidth]{fig05_field}
+  \caption{Temperature field (FVM, $m=8$). Top: the whole exchanger. Bottom: the first
+  \SI{4}{mm}, where the hot streams enter and the warmed cold stream leaves. The copper
+  walls (between the thin black lines) are almost uniform in temperature across their
+  thickness.}
+  \label{fig:field}
+\end{figure}
+
+\Cref{fig:field} shows the classical counterflow pattern. The cold stream (blue core)
+warms steadily as it travels from right to left, and the hot streams cool from left to
+right. Two features stand out:
+\begin{itemize}[nosep]
+  \item The temperature varies strongly \emph{across} each channel but hardly at all
+        across each copper wall. This is $K = 667$ at work: the wall's resistance to
+        conduction is negligible compared with the water's.
+  \item Near the cold inlet ($x \to L$) a thin, very cold layer hugs the centre of the
+        middle channel. This is a \emph{thermal entry region}: incoming fluid has not yet
+        felt the walls.
+\end{itemize}
+
+\subsection{Bulk temperatures and transverse profiles}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{fig06_profiles}
+  \caption{Left: bulk temperatures along the exchanger from FD (solid), FVM (dashed) and
+  FEM (dotted), which lie on top of each other. Right: temperature across the stack at
+  three stations. Temperature drops steeply across the water near each wall and is
+  almost flat across the copper (shaded).}
+  \label{fig:profiles}
+\end{figure}
+
+On the scale of \cref{fig:profiles} the three methods are indistinguishable. The hot
+streams cool from \SI{60}{\celsius} to \SI{48.5}{\celsius}, and the cold stream warms
+from \SI{20}{\celsius} to \SI{43.0}{\celsius}. Because the cold stream has half the
+capacity rate of the two hot streams combined, its temperature changes twice as much,
+as \cref{eq:balance} requires. The transverse profiles show that almost all of the
+thermal resistance sits in the water near the walls.
+
+\FloatBarrier
+\subsection{Local Nusselt number}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.66\textwidth]{fig07_nusselt}
+  \caption{Local Nusselt number on the lower wall of the cold channel. FVM takes the flux
+  directly from the discrete face flux; FD uses a second-order one-sided derivative. The
+  dotted lines are the fully developed parallel-plate values for uniform wall
+  temperature and uniform heat flux~\citep{shah1978}.}
+  \label{fig:nusselt}
+\end{figure}
+
+\Cref{fig:nusselt} shows the local Nusselt number in the cold channel, which enters at
+$x = L$. Near the entry, the thermal boundary layer is thin and $\Nu$ is large (it is
+singular at the leading edge). Within about \SI{10}{mm} it relaxes to a plateau of
+$\Nu \approx 8.1$--$8.2$, very close to the uniform-heat-flux value $8.235$ rather than the
+uniform-wall-temperature value $7.54$. That makes sense physically: in a balanced
+counterflow exchanger, the temperature difference between the streams, and hence the
+wall heat flux, is nearly uniform along the length. The FD and FVM curves, computed in
+completely different ways, coincide.
+
+\subsection{Comparison with the \texorpdfstring{$\varepsilon$}{epsilon}--NTU method}
+
+The classical hand calculation treats each channel as fully developed, with
+$\Nu = 5.385$ for the hot channels (one wall heated, the other insulated) and
+$\Nu = 8.235$ for the cold channel (heated from both sides)~\citep{shah1978}, plus the
+wall resistance:
+\begin{equation*}
+  \frac{1}{U} = \frac{1}{h_{\text{hot}}} + \frac{t_w}{k_s} + \frac{1}{h_{\text{cold}}}
+  \;\Rightarrow\; U = \SI{1952}{W/(m^2.K)},
+  \qquad
+  \text{NTU} = \frac{U A}{C_{\min}} = 0.937,
+\end{equation*}
+and the counterflow relation~\citep{incropera2011}
+\begin{equation}
+  \varepsilon = \frac{1 - \exp[-\text{NTU}(1 - C_r)]}{1 - C_r \exp[-\text{NTU}(1 - C_r)]}
+  = 0.544 .
+\end{equation}
+The 2D conjugate solution gives $0.575$, about $6\%$ higher. The hand calculation
+misses two competing effects. Thermal entry regions raise the local heat-transfer
+coefficient, which helps. Axial conduction along the walls hurts. At the base flow
+rate the first effect wins. The parametric studies separate the two.
+
+\subsection{Parametric studies: when a better conductor makes things worse}
+\label{sec:parametric}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{fig10_parametric}
+  \caption{Left: effectiveness against wall conductivity (FVM, $m=4$), with the
+  $\varepsilon$--NTU estimate for comparison. Right: effectiveness against NTU, varied
+  through the mean velocity (labels in \si{m/s}).}
+  \label{fig:parametric}
+\end{figure}
+
+\paragraph{Wall conductivity.} The left panel of \cref{fig:parametric} varies $k_s$
+from a polymer (\SI{0.2}{W/(m.K)}) to an idealised wall ten times more
+conductive than copper (\SI{4000}{W/(m.K)}). For poorly conducting walls, the wall resistance $t_w/k_s$ limits
+heat transfer, and both models agree that $\varepsilon$ rises with $k_s$. But the 2D
+solution then reaches a \emph{maximum} of $0.577$ near $k_s \approx 60$--\SI{200}{W/(m.K)}
+and falls again, to $0.574$ for copper and $0.549$ at \SI{4000}{W/(m.K)}. The
+$\varepsilon$--NTU estimate cannot show this, because it only uses $k_s$ in the
+transverse wall resistance.
+
+The cause is \emph{axial conduction in the walls}. A counterflow exchanger works by
+keeping its hot end hot and its cold end cold. A highly conducting wall conducts heat
+along the exchanger from the hot end to the cold end, flattening the temperature
+difference that drives the exchange. The relevant measure is the axial conduction
+parameter $\lambda = k_s A_s/(L\, C_{\min})$, where $A_s = 2t_w$ is the internal-wall
+cross-section per unit depth. It is $0.015$ for copper and $0.15$ at
+\SI{4000}{W/(m.K)}. This effect is well known in micro-channel heat
+exchangers~\citep{maranzana2004} and is a genuine design consideration: for a counterflow
+exchanger, the best wall material is not necessarily the most conductive one.
+
+\paragraph{Flow rate.} The right panel varies $U_m$ from 0.02 to
+\SI{0.5}{m/s}, which sweeps NTU from about 4.7 down to 0.19. At high flow rates (low
+NTU), the 2D result lies \emph{above} the $\varepsilon$--NTU curve, because the
+thermal entry region is a large fraction of the length and enhances heat transfer. At
+low flow rates (high NTU), it falls \emph{below}: $C_{\min}$ is small, so the axial
+conduction parameter grows ($\lambda \approx 0.08$ at \SI{0.02}{m/s}) and degrades the
+counterflow. The two curves cross between $U_m = 0.03$ and \SI{0.05}{m/s}.
+
+% ============================================================================
+\section{FD, FVM and FEM side by side}
+% ============================================================================
+
+\begin{table}[htbp]
+  \centering
+  \caption{The three methods compared for this problem.}
+  \label{tab:compare}
+  \small
+  \begin{tabular}{L{2.8cm}L{3.85cm}L{3.85cm}L{3.85cm}}
+    \toprule
+    & Finite difference & Finite volume & Finite element\\
+    \midrule
+    Unknowns & values at nodes & cell averages & coefficients of hat functions\\
+    Starting point & Taylor series of the PDE & flux balance on each cell & weak form (integration by parts)\\
+    Material interface & nodes on the interface; segment $k$ & cell faces on the interface; harmonic mean & element edges on the interface; no averaging\\
+    Neumann BCs & ghost nodes & zero face flux & natural (nothing to do)\\
+    Inlet (Danckwerts) & half-cell closure & upwind face value $T_{\text{in}}$ & Robin boundary integral\\
+    Stabilisation & upwinding & upwinding & SUPG\\
+    Conservation & only with conservative closures & exact, cell by cell & exact globally (with care)\\
+    Complex geometry & difficult & good (unstructured meshes) & excellent\\
+    Coarsest-grid $\varepsilon$ error & $2.1\%$ & $0.7\%$ & $0.4\%$\\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\Cref{tab:compare} summarises the comparison. For \emph{this} problem, on a structured
+grid with an analytical velocity field, all three methods work, all converge to the same
+answer, and the differences are in the details. FD is the quickest to write but needs
+care at boundaries and interfaces to conserve energy. FVM conserves energy by
+construction and is the natural choice for flow problems. FEM is the most elegant
+mathematically, handles the interface and boundary conditions most naturally, and was the
+most accurate on the coarsest grid, but it needs stabilisation for advection.
+
+% ============================================================================
+\section{Takeaways}
+% ============================================================================
+
+\begin{enumerate}
+  \item \textbf{Write the diffusion term in conservative form}, $\nabla\cdot(k\nabla T)$.
+        At a material interface, the right face conductivity is the series (harmonic)
+        combination, which FVM derives naturally and FEM never needs.
+  \item \textbf{Mind the cell Péclet number.} Above 2, central schemes can oscillate.
+        Upwinding is robust but adds a numerical diffusivity $|u|\Delta x/2$, so check
+        that it is small compared with advection on the scale of the device.
+  \item \textbf{Conservation lives in the discretisation and the boundary conditions.}
+        A Dirichlet inlet with conduction quietly leaks about $0.5\%$ of the heat here; a
+        Danckwerts-type inlet closes the balance to round-off.
+  \item \textbf{Verify, then believe.} Energy balance, grid refinement with Richardson
+        extrapolation and GCI, and cross-checks between independent methods turned three
+        programs into one trustworthy answer: $\varepsilon = 0.5752 \pm 0.0005$.
+  \item \textbf{2D conjugate models reveal physics that hand calculations miss.}
+        Thermal entry effects and wall axial conduction shift the effectiveness by about
+        $6\%$ in opposite directions, and they produce an optimum wall conductivity.
+\end{enumerate}
+
+\paragraph{Limitations and next steps.} The model assumes fully developed flow from the
+inlet, constant properties and two dimensions. Natural extensions are: (i) a
+\emph{transient} version with a step change in heat load, which brings in time
+integration and stiffness (copper's diffusivity is about 800 times water's); (ii) solving the
+full Navier--Stokes equations for the \emph{developing} flow, for example with
+Taylor--Hood elements in FEniCSx or with OpenFOAM's \texttt{chtMultiRegionFoam}; and
+(iii) replacing the adiabatic bottom wall with a heat flux from a chip, which turns the
+exchanger into a liquid cold plate.
+
+% ============================================================================
+\begin{thebibliography}{99}
+
+\bibitem[Gustafsson and McBain(2020)]{gustafsson2020skfem}
+T.~Gustafsson and G.~D. McBain.
+\newblock scikit-fem: A {P}ython package for finite element assembly.
+\newblock \emph{Journal of Open Source Software}, 5(52):2369, 2020.
+
+\bibitem[Danckwerts(1953)]{danckwerts1953}
+P.~V. Danckwerts.
+\newblock Continuous flow systems: distribution of residence times.
+\newblock \emph{Chemical Engineering Science}, 2(1):1--13, 1953.
+
+\bibitem[Brooks and Hughes(1982)]{brooks1982}
+A.~N. Brooks and T.~J.~R. Hughes.
+\newblock Streamline upwind/{P}etrov--{G}alerkin formulations for convection dominated
+  flows with particular emphasis on the incompressible {N}avier--{S}tokes equations.
+\newblock \emph{Computer Methods in Applied Mechanics and Engineering}, 32:199--259, 1982.
+
+\bibitem[Roache(1997)]{roache1997}
+P.~J. Roache.
+\newblock Quantification of uncertainty in computational fluid dynamics.
+\newblock \emph{Annual Review of Fluid Mechanics}, 29:123--160, 1997.
+
+\bibitem[Shah and London(1978)]{shah1978}
+R.~K. Shah and A.~L. London.
+\newblock \emph{Laminar Flow Forced Convection in Ducts}.
+\newblock Academic Press, New York, 1978.
+
+\bibitem[Incropera et~al.(2011)]{incropera2011}
+F.~P. Incropera, D.~P. DeWitt, T.~L. Bergman, and A.~S. Lavine.
+\newblock \emph{Fundamentals of Heat and Mass Transfer}.
+\newblock Wiley, 7th edition, 2011.
+
+\bibitem[Maranzana et~al.(2004)]{maranzana2004}
+G.~Maranzana, I.~Perry, and D.~Maillet.
+\newblock Mini- and micro-channels: influence of axial conduction in the walls.
+\newblock \emph{International Journal of Heat and Mass Transfer}, 47:3993--4004, 2004.
+
+\bibitem[Patankar(1980)]{patankar1980}
+S.~V. Patankar.
+\newblock \emph{Numerical Heat Transfer and Fluid Flow}.
+\newblock Hemisphere, Washington, 1980.
+
+\bibitem[Versteeg and Malalasekera(2007)]{versteeg2007}
+H.~K. Versteeg and W.~Malalasekera.
+\newblock \emph{An Introduction to Computational Fluid Dynamics: The Finite Volume Method}.
+\newblock Pearson, 2nd edition, 2007.
+
+\bibitem[Donea and Huerta(2003)]{donea2003}
+J.~Donea and A.~Huerta.
+\newblock \emph{Finite Element Methods for Flow Problems}.
+\newblock Wiley, 2003.
+
+\end{thebibliography}
+
+\paragraph{Further reading.} Patankar~\citep{patankar1980} remains the clearest
+introduction to finite volumes for heat transfer (including the harmonic mean);
+Versteeg and Malalasekera~\citep{versteeg2007} cover convection schemes and
+pressure--velocity coupling; Donea and Huerta~\citep{donea2003} is the standard reference
+for stabilised finite elements in flow problems.
+
+% ============================================================================
+\appendix
+\section{Source code}
+\label{app:code}
+% ============================================================================
+
+The complete code (about 700 lines) runs in under a minute on a laptop. It needs NumPy,
+SciPy, Matplotlib and \texttt{scikit-fem} (\texttt{pip install scikit-fem}). Run
+\texttt{python studies.py} to generate all results and \texttt{python make\_figures.py}
+for the figures.
+
+\subsection{Problem definition: \texttt{common.py}}
+\lstinputlisting{../code/common.py}
+
+\subsection{Finite differences: \texttt{fd\_solver.py}}
+\lstinputlisting{../code/fd_solver.py}
+
+\subsection{Finite volumes: \texttt{fvm\_solver.py}}
+\lstinputlisting{../code/fvm_solver.py}
+
+\subsection{Finite elements: \texttt{fem\_solver.py}}
+\lstinputlisting{../code/fem_solver.py}
+
+\end{document}
